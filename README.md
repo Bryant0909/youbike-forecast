@@ -31,11 +31,13 @@ SETUP.md       換電腦時怎麼還原
 .github/       GitHub Actions 排程（收集、壓縮、監控）
 scripts/       資料收集（YouBike／天氣）、壓縮、覆蓋率檢查、每月備份、
                跑 baseline、訓練模型（train_model.py）、特徵組實驗（ablation.py）、
-               上線模型訓練（train_production.py）、上線預測（predict.py）
+               上線模型訓練（train_production.py）、上線預測（predict.py）、
+               上線追蹤成績單（eval_online.py）、校正與衰退檢查（eval_calibration.py）
 src/youbike/   資料載入（data.py、weather.py）、標籤與切分（dataset.py）、
                評估指標（evaluate.py）、baseline（baselines.py）、
                特徵（features.py、calendar_tw.py、citywide.py）、模型（model.py）、
-               上線用的特徵與計數表（online.py、daily_low.py）
+               上線用的特徵與計數表（online.py、daily_low.py）、
+               上線對答案與評估（predictions.py、online_eval.py）
 models/        上線用的模型和它的身分證（model_card.json）
 site/          網頁（GitHub Pages）
 tests/         特徵「不偷看未來」、線上 = 離線等檢查（python -m pytest tests/）
@@ -64,7 +66,7 @@ AI_LOG.md      AI 協作紀錄
 
 ## 狀態
 
-🚧 資料累積中（從 2026-09-30 開始，目標 4~8 週）；phase 2 的評估框架已先建好
+✅ **階段 0 ~ 5 全部完成**，系統持續每 5 分鐘自動收集資料與更新預測（資料自 2026-09-30 累積至今）
 
 **phase 0：資料收集** ✅
 - [x] 0-1 確認 data.taipei YouBike 2.0 即時 API 可用（1808 站）
@@ -127,6 +129,18 @@ cron-job.org 每 5 分鐘 → collect.yml：收集 → predict.py → 推回 dat
                                               ├─ predictions/latest.json ← 網頁每 2.5 分鐘讀一次
                                               └─ predictions/<日期>/…     ← 之後對答案算真實準確率（phase 5）
 ```
+
+**phase 5：追蹤上線真實準確率與失敗案例** ✅ —— 完整報告在 [`notebooks/04_online_review.ipynb`](notebooks/04_online_review.ipynb)（2026-11-22 ~ 12-05，14 天、1,094,427 筆實測）
+- [x] 5-1 上線預測對答案模組（`src/youbike/predictions.py`）：沿用 `make_labels()` 規則（±2.5 分鐘）、自動跨午夜讀隔天快照，整體配對率 99.44%
+- [x] 5-2 上線真實成績單（`src/youbike/online_eval.py`、`scripts/eval_online.py`）：全天／尖峰／大安區／校區／逐日與實際亮燈表現
+- [x] 5-3 機率校正與衰退檢查（`scripts/eval_calibration.py`）：全天 ECE 0.009；網頁綠燈僅 3.4% 借不到、黃燈 33.6%、紅燈 73.2%；第 1 週 vs 第 2 週平日領先維持現狀幅度從 +0.153 擴大到 +0.162，無衰退跡象
+- [x] 5-4 失敗案例分析（[`notebooks/04_online_review.ipynb`](notebooks/04_online_review.ipynb)）：279 站贏 278 站（含冷啟動新站「臺科大側門」PR-AUC 0.874）；拆解「通勤／下課潮突然被借光」與「深夜調度車補車／清車」四大真實軌跡
+- [x] 5-5 文件與網頁說明區更新
+
+| 上線兩週實測（<= 1，11/22 ~ 12/05） | 全天 PR-AUC | recall@P70 | 亮燈精確率 | 亮燈召回率 |
+|---|---:|---:|---:|---:|
+| ① 維持現狀（直接照抄 `<= 1`） | 0.616 | 0.335 | 66.1% | 66.0% |
+| **② 上線模型（LightGBM）** | **0.771** | **0.697** | **73.2%** | **64.5%** |
 
 **每月重新訓練模型**：`python scripts/train_production.py`，確認 `models/model_card.json` 的驗證分數合理後開 PR 合併；
 合併後下一次收集就會用新模型。程式改了特徵卻沒重訓的話，預測會直接停下來（不會用錯的特徵亂猜）。
