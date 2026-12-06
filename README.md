@@ -32,10 +32,11 @@ SETUP.md       換電腦時怎麼還原
 scripts/       資料收集（YouBike／天氣）、壓縮、覆蓋率檢查、每月備份、
                跑 baseline、訓練模型（train_model.py）、特徵組實驗（ablation.py）、
                上線模型訓練（train_production.py）、上線預測（predict.py）、
-               上線追蹤成績單（eval_online.py）、校正與衰退檢查（eval_calibration.py）
+               上線追蹤成績單（eval_online.py）、校正與衰退檢查（eval_calibration.py）、
+               v2 四段特徵評測（eval_v2_experiment.py）
 src/youbike/   資料載入（data.py、weather.py）、標籤與切分（dataset.py）、
                評估指標（evaluate.py）、baseline（baselines.py）、
-               特徵（features.py、calendar_tw.py、citywide.py）、模型（model.py）、
+               特徵（features.py、neighbors.py、calendar_tw.py、citywide.py）、模型（model.py）、
                上線用的特徵與計數表（online.py、daily_low.py）、
                上線對答案與評估（predictions.py、online_eval.py）
 models/        上線用的模型和它的身分證（model_card.json）
@@ -141,6 +142,18 @@ cron-job.org 每 5 分鐘 → collect.yml：收集 → predict.py → 推回 dat
 |---|---:|---:|---:|---:|
 | ① 維持現狀（直接照抄 `<= 1`） | 0.616 | 0.335 | 66.1% | 66.0% |
 | **② 上線模型（LightGBM）** | **0.771** | **0.697** | **73.2%** | **64.5%** |
+
+**phase 6：模型 v2 特徵改進（大安區＋臺大校區做深）** ✅ —— 針對 phase 5-4 失敗案例新增 4 組共 12 個特徵（總計 47 特徵）
+- [x] 6-1 建立 62 天四段 walk-forward 評測基準（`scripts/eval_v2_experiment.py`）
+- [x] 6-2 空間外溢特徵（`src/youbike/neighbors.py`）：半徑 400m 反距離加權鄰近站填滿率、空站比例、均車數、近 15 分鐘變化與最近鄰車數
+- [x] 6-3 借出速率／預估歸零時間（`dynamics`）與新站冷啟動貝氏平滑（`coldstart`：`low_rate_slot_smooth`）
+- [x] 6-4 臺大下課節次特徵（`ntu_bell`）與 7 組（6 組累加 + 1 組不含 `coldstart` 對照）× 4 段消融評測
+- [x] 6-5 重訓 v2 上線模型（版本 `2026-12-05`，745 棵樹，468.7 萬筆，驗證集 PR-AUC 0.769／recall@P70 0.699），真實資料驗證線上＝離線且 `predict.py` 5.9 秒跑完
+
+| 四段 walk-forward 平均（62 天，<= 1） | 全天 PR-AUC | 全天 R@P70 | 尖峰 R@P70 | 大安 R@P70 | 突然借光 PR-AUC | Brier |
+|---|---:|---:|---:|---:|---:|---:|
+| v1（35 特徵） | 0.7745 | 0.7020 | 0.5008 | 0.4884 | 0.4436 | 0.0805 |
+| **v2（47 特徵）** | **0.7781** | **0.7086** | **0.5145** | **0.4971** | **0.4515** | **0.0797** |
 
 **每月重新訓練模型**：`python scripts/train_production.py`，確認 `models/model_card.json` 的驗證分數合理後開 PR 合併；
 合併後下一次收集就會用新模型。程式改了特徵卻沒重訓的話，預測會直接停下來（不會用錯的特徵亂猜）。
