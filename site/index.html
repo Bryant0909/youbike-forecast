@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>大安借車預報</title>
-  <meta name="description" content="大安區與臺大校區的 YouBike 站，30 分鐘後會不會借不到車？每 5 分鐘更新的機器學習預測。">
+  <title>大安借還預報 — YouBike 30 分鐘空站／滿站預測</title>
+  <meta name="description" content="大安區與臺大校區的 YouBike 站，30 分鐘後會不會借不到車或還不了車？每 5 分鐘更新的機器學習預測。">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
         integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
   <link rel="stylesheet" href="style.css">
@@ -13,12 +13,24 @@
   <header class="top">
     <div class="wrap top-inner">
       <div class="brand">
-        <h1>大安借車預報</h1>
-        <p class="tagline">大安區與臺大校區的 YouBike 站，<strong>30 分鐘後</strong>會不會借不到車（剩 1 台以下）</p>
+        <div class="brand-title">
+          <span class="brand-icon" aria-hidden="true">🚲</span>
+          <h1>大安借還預報</h1>
+        </div>
+        <p class="tagline" id="tagline">大安區與臺大校區的 YouBike 站，<strong>30 分鐘後</strong>會不會借不到車（剩 1 台以下）</p>
       </div>
-      <div class="status" id="status" role="status" aria-live="polite">
-        <span class="dot" id="status-dot"></span>
-        <span id="status-text">讀取中…</span>
+      <div class="top-actions">
+        <div class="mode-switch" role="tablist" aria-label="預測模式">
+          <button type="button" role="tab" data-mode="borrow" aria-selected="true">🚲 我要借車</button>
+          <button type="button" role="tab" data-mode="return" aria-selected="false" id="tab-return" disabled>🅿️ 我要還車</button>
+        </div>
+        <div class="status-group">
+          <div class="status" id="status" role="status" aria-live="polite">
+            <span class="dot" id="status-dot"></span>
+            <span id="status-text">讀取中…</span>
+          </div>
+          <button type="button" class="icon-btn" id="theme-toggle" aria-label="切換深淺色主題" title="切換深淺色主題">🌙</button>
+        </div>
       </div>
     </div>
   </header>
@@ -28,40 +40,139 @@
   </div>
 
   <main class="wrap">
-    <section class="summary" aria-label="現在的狀況">
-      <div class="pill risk-high"><span class="pill-num"><b id="n-high">—</b><small>站</small></span><span class="pill-label">很可能借不到</span></div>
-      <div class="pill risk-mid"><span class="pill-num"><b id="n-mid">—</b><small>站</small></span><span class="pill-label">可能借不到</span></div>
-      <div class="pill risk-low"><span class="pill-num"><b id="n-low">—</b><small>站</small></span><span class="pill-label">應該借得到</span></div>
+    <!-- 三張可點擊篩選的風險摘要卡 -->
+    <section class="summary" aria-label="現在的狀況（點擊可篩選）">
+      <button type="button" class="pill risk-high" data-risk="high" aria-pressed="false">
+        <div class="pill-head">
+          <span class="pill-num"><b id="n-high">—</b><small>站</small></span>
+          <span class="pill-pct" id="pct-high">—</span>
+        </div>
+        <span class="pill-label" id="lbl-high">很可能借不到</span>
+        <span class="pill-track"><i id="bar-high"></i></span>
+      </button>
+      <button type="button" class="pill risk-mid" data-risk="mid" aria-pressed="false">
+        <div class="pill-head">
+          <span class="pill-num"><b id="n-mid">—</b><small>站</small></span>
+          <span class="pill-pct" id="pct-mid">—</span>
+        </div>
+        <span class="pill-label" id="lbl-mid">可能借不到</span>
+        <span class="pill-track"><i id="bar-mid"></i></span>
+      </button>
+      <button type="button" class="pill risk-low" data-risk="low" aria-pressed="false">
+        <div class="pill-head">
+          <span class="pill-num"><b id="n-low">—</b><small>站</small></span>
+          <span class="pill-pct" id="pct-low">—</span>
+        </div>
+        <span class="pill-label" id="lbl-low">應該借得到</span>
+        <span class="pill-track"><i id="bar-low"></i></span>
+      </button>
     </section>
 
-    <section class="layout">
-      <div class="map-card">
-        <div id="map" aria-label="站點地圖"></div>
-        <div class="legend">
-          <span><i class="sw risk-high"></i>很可能借不到</span>
-          <span><i class="sw risk-mid"></i>可能借不到</span>
-          <span><i class="sw risk-low"></i>應該借得到</span>
+    <!-- 互動窗格 ①：即時兩區對比 + 高風險快顯 -->
+    <section class="insights" aria-label="即時總覽與高風險快顯">
+      <div class="insight-card">
+        <div class="insight-head">
+          <h2>兩區即時對比</h2>
+          <span class="insight-hint" id="insight-metric-hint">高風險站比例 · 平均有車率</span>
         </div>
+        <div class="area-bars" id="area-bars"></div>
+      </div>
+      <div class="insight-card">
+        <div class="insight-head">
+          <h2 id="top-risk-title">目前風險最高前 5 站</h2>
+          <span class="insight-hint">點擊直接聚焦地圖</span>
+        </div>
+        <div class="top-chips" id="top-chips"></div>
+      </div>
+    </section>
+
+    <!-- 主區塊：左地圖（含站點詳情互動抽屜）＋右清單 -->
+    <section class="layout">
+      <div class="map-col">
+        <div class="map-card">
+          <div id="map" aria-label="站點地圖"></div>
+          <div class="legend">
+            <span><i class="sw risk-high"></i><em id="leg-high">很可能借不到</em></span>
+            <span><i class="sw risk-mid"></i><em id="leg-mid">可能借不到</em></span>
+            <span><i class="sw risk-low"></i><em id="leg-low">應該借得到</em></span>
+            <span class="legend-tip">點圓點或清單可開站點詳情與附近推薦站</span>
+          </div>
+        </div>
+
+        <!-- 互動窗格 ②：站點詳情與附近 400m 推薦替代站 -->
+        <aside class="inspector" id="inspector" hidden aria-label="站點詳情">
+          <div class="insp-head">
+            <div>
+              <div class="insp-badges">
+                <span class="insp-dist" id="insp-dist">—</span>
+                <span class="insp-trend" id="insp-trend" hidden>—</span>
+              </div>
+              <h2 class="insp-name" id="insp-name">—</h2>
+            </div>
+            <div class="insp-head-actions">
+              <button type="button" class="fav-btn" id="insp-fav" aria-pressed="false" title="收藏常用站">☆ 收藏</button>
+              <a class="nav-btn" id="insp-gmap" href="#" target="_blank" rel="noopener">導航 ↗</a>
+              <button type="button" class="icon-btn" id="insp-close" aria-label="關閉站點詳情">✕</button>
+            </div>
+          </div>
+
+          <div class="insp-stock">
+            <div class="stock-nums">
+              <span>可借 <b id="insp-bikes">—</b> 台</span>
+              <span>空位 <b id="insp-docks">—</b> 格</span>
+              <span class="stock-total">共 <b id="insp-total">—</b> 柱</span>
+            </div>
+            <div class="stock-bar" aria-hidden="true">
+              <i class="stock-bikes" id="insp-bikes-bar"></i>
+            </div>
+          </div>
+
+          <div class="insp-dual">
+            <div class="dual-box" id="insp-borrow-box">
+              <span class="dual-label">🚲 30 分鐘後借不到</span>
+              <div class="dual-val"><b id="insp-prob-borrow">—</b><span class="badge" id="insp-badge-borrow">—</span></div>
+            </div>
+            <div class="dual-box" id="insp-return-box">
+              <span class="dual-label">🅿️ 30 分鐘後還不了</span>
+              <div class="dual-val"><b id="insp-prob-return">—</b><span class="badge" id="insp-badge-return">—</span></div>
+            </div>
+          </div>
+
+          <div class="insp-alt">
+            <div class="insp-alt-head">
+              <h3 id="insp-alt-title">附近 400m 推薦替代站</h3>
+              <span class="insight-hint">依風險最低優先</span>
+            </div>
+            <ul class="alt-list" id="insp-alt-list"></ul>
+          </div>
+        </aside>
       </div>
 
       <div class="list-card">
         <div class="controls">
           <label class="search">
             <span class="visually-hidden">搜尋站名</span>
-            <input id="q" type="search" placeholder="搜尋站名，例如：公館、科技大樓" autocomplete="off">
+            <input id="q" type="search" placeholder="搜尋站名，例如：公館、大安、科技大樓" autocomplete="off">
           </label>
-          <div class="seg" role="group" aria-label="區域">
-            <button type="button" data-area="all" aria-pressed="true">全部</button>
-            <button type="button" data-area="大安區" aria-pressed="false">大安區</button>
-            <button type="button" data-area="臺大公館校區" aria-pressed="false">臺大校區</button>
-          </div>
-          <div class="seg" role="group" aria-label="排序">
-            <button type="button" data-sort="risk" aria-pressed="true">風險高的先</button>
-            <button type="button" data-sort="name" aria-pressed="false">站名</button>
-            <button type="button" data-sort="near" aria-pressed="false" id="sort-near">離我近的先</button>
+          <div class="ctrl-row">
+            <div class="seg" role="group" aria-label="區域">
+              <button type="button" data-area="all" aria-pressed="true">全部</button>
+              <button type="button" data-area="大安區" aria-pressed="false">大安區</button>
+              <button type="button" data-area="臺大公館校區" aria-pressed="false">臺大校區</button>
+              <button type="button" data-area="fav" aria-pressed="false" id="btn-area-fav">⭐ 常用</button>
+            </div>
+            <div class="seg" role="group" aria-label="排序">
+              <button type="button" data-sort="risk" aria-pressed="true">風險高</button>
+              <button type="button" data-sort="count" aria-pressed="false" id="btn-sort-count">車最少</button>
+              <button type="button" data-sort="name" aria-pressed="false">站名</button>
+              <button type="button" data-sort="near" aria-pressed="false" id="sort-near">離我近</button>
+            </div>
           </div>
         </div>
-        <p class="list-meta" id="list-meta"></p>
+        <div class="list-meta-row">
+          <p class="list-meta" id="list-meta"></p>
+          <button type="button" class="filter-chip" id="clear-risk" hidden></button>
+        </div>
         <ol class="stations" id="stations"></ol>
       </div>
     </section>
@@ -71,23 +182,21 @@
       <div class="about-grid">
         <div>
           <h3>預測什麼</h3>
-          <p>每 5 分鐘抓一次臺北市 YouBike 2.0 的即時資料，用機器學習模型（LightGBM）預測每一站
-            <b>30 分鐘後可借車輛是不是 1 台以下</b>。剩 1 台也算，因為走過去的路上很可能就被借走了。</p>
+          <p>每 5 分鐘抓一次臺北市 YouBike 2.0 的即時資料，用兩組機器學習模型（LightGBM）同時預測每一站
+            <b>30 分鐘後借不到車（可借 ≤ 1 台）</b>與<b>滿站還不了車（空位 ≤ 1 格）</b>的機率。
+            結合本站近 1 小時動態、半徑 400m 鄰近站外溢、歷史同時段規律、臺大下課節次與天氣。</p>
           <p>資料本身大約晚 1 ~ 2 分鐘才拿得到，再加上計算時間，畫面上的「30 分鐘後」實際上大約是 27 分鐘後。</p>
         </div>
         <div>
           <h3>準不準</h3>
-          <p>上線前用模型沒看過的日子（<span id="m-valid">—</span>）驗證：被標成「很可能借不到」的站，
-            約 <b id="m-prec">—</b> 真的借不到；所有借不到的情況裡，它能提前抓到約 <b id="m-recall">—</b>。</p>
-          <p><b>上線兩週實測</b>（2026-11-22 ~ 12-05，109 萬筆對答案）：亮紅燈「很可能借不到」時
-            <b>73.2%</b> 真的借不到（提前抓到 64.5%），亮綠燈「應該借得到」時 <b>96.6%</b> 真的借得到，
-            全天 PR-AUC 0.771（「維持現狀」為 0.616）。完整追蹤見
+          <p><b>借車模型</b>驗證期（<span id="m-valid">—</span>）：亮紅燈約 <b id="m-prec">—</b> 真的借不到，提前抓到約 <b id="m-recall">—</b>；
+            上線兩週實測（11/22 ~ 12/05，109 萬筆）：紅燈 <b>73.2%</b> 借不到、綠燈 <b>96.6%</b> 借得到，PR-AUC 0.771（維持現狀 0.616）。</p>
+          <p><b>滿站模型</b>驗證期（<span id="dm-valid">—</span>）：亮紅燈約 <b id="dm-prec">—</b> 真的還不了，提前抓到約 <b id="dm-recall">—</b>（PR-AUC <b id="dm-auc">—</b>）。完整追蹤見
             <a href="https://github.com/Bryant0909/youbike-forecast/blob/main/notebooks/04_online_review.ipynb">上線報告</a>。</p>
         </div>
         <div>
           <h3>還會猜錯的時候</h3>
-          <p>最難的是<b>突然被借光</b>（通勤尖峰的捷運站、下課潮的臺大校區，30 分鐘內被連續借走好幾十台），
-            以及<b>未公開的調度車補車／清車</b>（高信心誤報近 6 成發生在深夜補車時段）。
+          <p>最難的是<b>突然被借光或瞬間還滿</b>（通勤尖峰捷運站、下課潮臺大校區），以及<b>未公開的調度車補車／清車</b>（高信心誤報近 6 成發生在深夜補車時段）。
             颱風、大型活動、施工等模型沒看過的狀況也會不準。</p>
           <p>這是個人的機器學習作品，不是官方服務，請以現場為準。</p>
         </div>
