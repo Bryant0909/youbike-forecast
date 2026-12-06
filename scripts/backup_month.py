@@ -37,7 +37,7 @@ ALWAYS_INCLUDE = ["stations.parquet", "weather_stations.parquet", "README.md"]
 DATASET_DIRS = ["snapshots", "weather"]
 # 有就備份、沒有不算錯的資料夾：預測紀錄 2026-11 下旬才開始有（phase 4），
 # 更早的月份沒有這個資料夾是正常的
-OPTIONAL_DIRS = ["predictions"]
+OPTIONAL_DIRS = ["predictions", "predictions_dock"]
 
 
 def previous_month():

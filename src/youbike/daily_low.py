@@ -26,33 +26,44 @@ from youbike.data import MODEL_DISTRICTS, available_days, default_data_dir, load
 from youbike.features import daily_low_counts
 
 REL_PATH = os.path.join("profiles", "daily_low.parquet")
+FULL_REL_PATH = os.path.join("profiles", "daily_full.parquet")
 
 
 def daily_low_path(data_dir=None):
     return os.path.join(data_dir or default_data_dir(), REL_PATH)
 
 
+def daily_full_path(data_dir=None):
+    return os.path.join(data_dir or default_data_dir(), FULL_REL_PATH)
+
+
+def _empty_counts_df():
+    return pd.DataFrame({"station_id": pd.Series(dtype=object),
+                         "day": pd.Series(dtype="datetime64[ms]"),
+                         "offday": pd.Series(dtype=bool), "hour": pd.Series(dtype="int8"),
+                         "low": pd.Series(dtype="int64"), "n": pd.Series(dtype="int64")})
+
+
 def load_daily_low(data_dir=None):
-    """讀出計數表；還沒有這個檔就回傳空表（欄位齊全）。"""
+    """讀出借車（<= 1 台）計數表；還沒有這個檔就回傳空表（欄位齊全）。"""
     path = daily_low_path(data_dir)
     if not os.path.isfile(path):
-        return pd.DataFrame({"station_id": pd.Series(dtype=object),
-                             "day": pd.Series(dtype="datetime64[ms]"),
-                             "offday": pd.Series(dtype=bool), "hour": pd.Series(dtype="int8"),
-                             "low": pd.Series(dtype="int64"), "n": pd.Series(dtype="int64")})
+        return _empty_counts_df()
     return pd.read_parquet(path)
 
 
-def update_daily_low(data_dir=None, today=None, verbose=True):
-    """
-    把「today 以前、還不在表裡」的日子補進計數表，存檔，回傳 (完整的表, 補了哪幾天)。
+def load_daily_full(data_dir=None):
+    """讀出滿站（<= 1 空位）計數表；還沒有這個檔就回傳空表（欄位齊全）。"""
+    path = daily_full_path(data_dir)
+    if not os.path.isfile(path):
+        return _empty_counts_df()
+    return pd.read_parquet(path)
 
-    today 預設是有資料的最後一天（用資料的日期，不用電腦的時鐘：
-    在別的時區或資料延遲時都不會算錯）。
-    """
+
+def _update_counts(path, counter_fn, label, data_dir=None, today=None, verbose=True):
     days = [d["date"] for d in available_days(data_dir)]
     today = today or days[-1]
-    table = load_daily_low(data_dir)
+    table = pd.read_parquet(path) if os.path.isfile(path) else _empty_counts_df()
     have = set(table["day"].dt.strftime("%Y-%m-%d")) if len(table) else set()
     missing = [d for d in days if d < today and d not in have]
 
@@ -60,21 +71,38 @@ def update_daily_low(data_dir=None, today=None, verbose=True):
     for day in missing:
         history = load_snapshots(start=day, end=day, district=MODEL_DISTRICTS,
                                  data_dir=data_dir, verbose=False)
-        counts = daily_low_counts(history)
+        counts = counter_fn(history)
         counts["day"] = counts["day"].astype("datetime64[ms]")
         parts.append(counts)
         if verbose:
-            print("計數表：補上 {}（{} 列）".format(day, len(counts)), flush=True)
+            print("{}：補上 {}（{} 列）".format(label, day, len(counts)), flush=True)
 
     if not missing:
         return table, []
 
     out = (pd.concat(parts, ignore_index=True)
            .sort_values(["day", "station_id", "hour"]).reset_index(drop=True))
-    path = daily_low_path(data_dir)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     # 先寫到暫存檔再改名：寫到一半當掉的話，舊的表還在，不會留下壞掉的檔案
     tmp = path + ".tmp"
     out.to_parquet(tmp, index=False)
     os.replace(tmp, path)
     return out, missing
+
+
+def update_daily_low(data_dir=None, today=None, verbose=True):
+    """把「today 以前、還不在表裡」的日子補進借車（<= 1 台）計數表。"""
+    return _update_counts(
+        daily_low_path(data_dir), daily_low_counts, "計數表",
+        data_dir=data_dir, today=today, verbose=verbose,
+    )
+
+
+def update_daily_full(data_dir=None, today=None, verbose=True):
+    """把「today 以前、還不在表裡」的日子補進滿站（<= 1 空位）計數表。"""
+    from youbike.dock_features import daily_full_counts
+
+    return _update_counts(
+        daily_full_path(data_dir), daily_full_counts, "滿站計數表",
+        data_dir=data_dir, today=today, verbose=verbose,
+    )

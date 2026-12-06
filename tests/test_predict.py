@@ -112,3 +112,43 @@ def test_feature_mismatch_stops(tmp_path):
     r = subprocess.run([sys.executable, os.path.join(REPO, "scripts", "predict.py"),
                         "--data-dir", data_dir, "--model-dir", model_dir], capture_output=True, text=True)
     assert r.returncode != 0 and "特徵清單" in (r.stdout + r.stderr)
+
+
+def test_predict_with_dock_model_end_to_end(tmp_path):
+    """phase 7：同時載入借車 + 滿站兩個模型時，predict.py 兩者都寫紀錄並合併寫進 latest.json。"""
+    from youbike.dock_features import build_dock_features, dock_feature_columns
+
+    history, weather, data_dir, model_dir, _ = make_world(tmp_path)
+    samples_d = make_labels(history, threshold=1, target_col="docks_available", verbose=False)
+    Xd = build_dock_features(samples_d, history, stations=fake_stations(),
+                             citywide=citywide_totals(history), weather=weather)
+    # 確保人造資料裡至少有正負樣本讓 LightGBM 訓練
+    Xd["y"] = Xd["docks_available"] <= Xd["docks_available"].median()
+    dcols = dock_feature_columns()
+    dmodel = train(Xd, Xd, dcols, params={"n_estimators": 20}, verbose=False)
+    dmodel.booster_.save_model(os.path.join(model_dir, "lgbm_dock_le1.txt"))
+    dcard = {
+        "version": "test-dock", "target": "30 分鐘後可還空位 <= 1", "horizon_min": 30,
+        "data": {"end": "2026-10-09"}, "model_file": "lgbm_dock_le1.txt", "features": dcols,
+        "valid": {"days": ["2026-10-08", "2026-10-09"], "pr_auc": 0.6, "recall_p70": 0.4},
+        "alert": {"precision_target": 0.7, "score_threshold": 0.5},
+    }
+    with open(os.path.join(model_dir, "model_card_dock.json"), "w", encoding="utf-8") as f:
+        json.dump(dcard, f)
+
+    out = run_predict(data_dir, model_dir)
+    assert "滿站警告" in out
+    assert os.path.isfile(os.path.join(data_dir, "profiles", "daily_full.parquet"))
+
+    latest = json.load(open(os.path.join(data_dir, "predictions", "latest.json"), encoding="utf-8"))
+    assert latest["dock_model"]["version"] == "test-dock"
+    assert all("prob_full" in s and "alert_full" in s and "docks_30m_ago" in s for s in latest["stations"])
+
+    t = history["src_time"].max().tz_convert("Asia/Taipei")
+    dlog_path = os.path.join(data_dir, "predictions_dock", t.strftime("%Y-%m-%d"),
+                             t.strftime("%Y%m%dT%H%M%S") + ".parquet")
+    dlog = pd.read_parquet(dlog_path)
+    assert list(dlog.columns) == [
+        "station_id", "src_time", "docks_available", "prob", "alert", "model_version", "predicted_at"
+    ]
+    assert len(dlog) == 3 and set(dlog["model_version"]) == {"test-dock"}

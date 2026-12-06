@@ -38,34 +38,38 @@ TOLERANCE_MIN = 2.5     # t + 30 分鐘前後多少分鐘內要有資料
 
 
 def make_labels(df, threshold=1, horizon_min=HORIZON_MIN,
-                tolerance_min=TOLERANCE_MIN, verbose=True):
+                tolerance_min=TOLERANCE_MIN, target_col="bikes_available",
+                verbose=True):
     """
-    幫每一列（站, t）配上 t + horizon 分鐘時的車輛數與答案。
+    幫每一列（站, t）配上 t + horizon 分鐘時的車輛數（或空位數）與答案。
 
     參數：
         df          load_snapshots() 的結果
-        threshold   「借不到車」的定義：可借車輛 <= threshold。
-                    預測目標還沒定案（見 docs/DECISIONS.md），所以做成參數。
+        threshold   「借不到車／還不了車」的定義：目標欄位 <= threshold。
         horizon_min 預測多久之後（預設 30 分鐘）
+        target_col  要預測的欄位：預設 "bikes_available"（借不到車）；
+                    可傳 "docks_available"（滿站還不了車，phase 7）。
 
     回傳 df 的子集合（只留有答案的列），多出：
         label_time      答案那一筆的實際時間（UTC）
-        bikes_future    t + 30 分鐘時的可借車輛數
-        y               答案：bikes_future <= threshold（True = 會借不到車）
+        bikes_future    （target_col="bikes_available" 時）t + 30 分鐘時的可借車輛數
+        docks_future    （target_col="docks_available" 時）t + 30 分鐘時的可還空位數
+        y               答案：未來值 <= threshold（True = 借不到車／還不了車）
         target_hour, target_minute, target_weekday, target_is_weekend
                         答案那個時刻的台北時間資訊 ——
                         「歷史同時段平均」要看的是「30 分鐘後」那個時段，不是現在
     """
     horizon = pd.Timedelta(minutes=horizon_min)
     tol = pd.Timedelta(minutes=tolerance_min)
+    future_col = "bikes_future" if target_col == "bikes_available" else "docks_future"
 
     left = df.copy()
     # 我們想要的答案時間。astype 是因為 Parquet 存的時間是毫秒精度，
     # 加上 Timedelta 之後 pandas 會變成奈秒，merge_asof 要求兩邊型別完全一樣。
     left["_want"] = (left["src_time"] + horizon).astype(left["src_time"].dtype)
 
-    right = df[["station_id", "src_time", "bikes_available"]].rename(
-        columns={"src_time": "label_time", "bikes_available": "bikes_future"})
+    right = df[["station_id", "src_time", target_col]].rename(
+        columns={"src_time": "label_time", target_col: future_col})
 
     # merge_asof：對每一列，在同一站（by）裡找「時間最接近 _want」的那一列，
     # 差距超過 tolerance 就當作找不到。它要求兩邊都照時間欄位排好序。
@@ -75,15 +79,15 @@ def make_labels(df, threshold=1, horizon_min=HORIZON_MIN,
         direction="nearest", tolerance=tol,
     )
 
-    has_label = merged["bikes_future"].notna()
+    has_label = merged[future_col].notna()
     if verbose:
         n, k = len(merged), int(has_label.sum())
-        print("建標籤：{:,} 列裡有 {:,} 列找得到 {} 分鐘後的資料（{:.1f}%），其餘跳過".format(
-            n, k, horizon_min, k / n * 100 if n else 0))
+        print("建標籤（{}）：{:,} 列裡有 {:,} 列找得到 {} 分鐘後的資料（{:.1f}%），其餘跳過".format(
+            target_col, n, k, horizon_min, k / n * 100 if n else 0))
 
     out = merged[has_label].drop(columns="_want")
-    out["bikes_future"] = out["bikes_future"].astype("int16")
-    out["y"] = out["bikes_future"] <= threshold
+    out[future_col] = out[future_col].astype("int16")
+    out["y"] = out[future_col] <= threshold
 
     target_local = (out["src_time"] + horizon).dt.tz_convert("Asia/Taipei")
     out["target_hour"] = target_local.dt.hour.astype("int8")
@@ -133,10 +137,11 @@ def time_split(samples, valid_days, test_days, verbose=True):
     valid = purge(valid, test_days[0] if test_days else None)
 
     if verbose:
+        pos_label = "滿站的比例" if "docks_future" in samples.columns else "借不到車的比例"
         for name, part in (("訓練", train), ("驗證", valid), ("測試", test)):
             if part.empty:
                 print("{}：（空）".format(name))
                 continue
-            print("{}：{} ~ {}，{:,} 筆，借不到車的比例 {:.1%}".format(
-                name, part["date"].min(), part["date"].max(), len(part), part["y"].mean()))
+            print("{}：{} ~ {}，{:,} 筆，{} {:.1%}".format(
+                name, part["date"].min(), part["date"].max(), len(part), pos_label, part["y"].mean()))
     return train, valid, test

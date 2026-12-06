@@ -1,7 +1,7 @@
 # CLAUDE.md — YouBike Forecast
 
 ## 專案背景
-- 預測台北 YouBike 站點 30 分鐘後會不會「借不到車」，個人 GitHub 作品集專案（偏 ML）
+- 預測台北 YouBike 站點 30 分鐘後會不會「借不到車」或「滿站還不了車」，個人 GitHub 作品集專案（偏 ML）
 - 擁有者是 ML 初學者：寫程式時請**加上清楚的中文註解**，每完成一步用白話解釋做了什麼、為什麼
 - 請先讀 `README.md`（路線圖）、`PREP.md`（準備清單）、`docs/DECISIONS.md`（決策紀錄）
 
@@ -36,8 +36,9 @@
 - **phase 3 已完成**：特徵 `src/youbike/features.py`（+ `calendar_tw.py`、`citywide.py`、`weather.weather_features`）、模型 `model.py`、`scripts/train_model.py`、`scripts/ablation.py`、分析 `notebooks/03_model.ipynb`。三段測試期平均 PR-AUC：LightGBM 0.780、維持現狀 0.648；recall@P70 0.718 vs 0.375
 - **phase 4 上線（網頁）已完成**（2026-11-22 上線，https://bryant0909.github.io/youbike-forecast/ ，Pages 來源 = GitHub Actions）：架構見 `docs/DECISIONS.md` 2026-11-22。`collect.yml` 收集完跑 `scripts/predict.py`（continue-on-error），輸出到 data 分支 `predictions/`；網頁在 `site/`（`pages.yml` 部署），直接讀 raw.githubusercontent.com 上的 `predictions/latest.json`。上線模型在 `models/`（`train_production.py` 產生，每月手動重訓、用 PR 更新）
 - **phase 5 上線追蹤已完成**（2026-12-06，詳見 `docs/DECISIONS.md` 2026-12-06 與 `notebooks/04_online_review.ipynb`）：`src/youbike/predictions.py`（讀取預測與配對 30 分鐘後實際車數）、`online_eval.py`（上線成績單、亮燈 P/R、機率校正、週次／逐日衰退）、`scripts/eval_online.py`、`scripts/eval_calibration.py`。上線兩週（11/22~12/05，109 萬筆實測）：PR-AUC 0.771（維持現狀 0.616）、recall@P70 0.697（0.335）、實際亮燈精確率 73.2%（綠燈僅 3.4% 借不到）、ECE 0.009、279 站贏 278 站（含冷啟動新站臺科大側門 0.874），第 1 週 vs 第 2 週平日無衰退跡象
-- **phase 6 模型 v2 特徵改進已完成**（2026-12-06，分支 `phase-6-v2`）：新增 `neighbor`（`src/youbike/neighbors.py`，半徑 400m 反距離加權 5 特徵）、`dynamics`（借出速率／預估歸零時間／線性外推／加速度 4 特徵）、`coldstart`（同區同時段貝氏平滑 1 特徵）、`ntu_bell`（下課鐘響距離與校區旗標 2 特徵），共 47 特徵。四段 62 天 walk-forward 平均全面贏過 v1（全天 PR-AUC 0.7745→0.7781、尖峰 R@P70 0.5008→0.5145、大安 R@P70 0.4884→0.4971、突然借光 0.4436→0.4515、Brier 0.0805→0.0797）。已重訓上線模型 `2026-12-05`（745 棵樹，5.0 MB，驗證 PR-AUC 0.769／R@P70 0.699，門檻 0.435）
-- **改特徵 = 要重訓上線模型**：predict.py 會比對 `model_card.json` 的特徵清單，不一致就停止預測。改了 `features.py` 一定要跑 `train_production.py` 並一起 commit
+- **phase 6 模型 v2 特徵改進已完成**（2026-12-06，PR #15 已合併）：新增 `neighbor`（`src/youbike/neighbors.py`，半徑 400m 反距離加權 5 特徵）、`dynamics`（借出速率／預估歸零時間／線性外推／加速度 4 特徵）、`coldstart`（同區同時段貝氏平滑 1 特徵）、`ntu_bell`（下課鐘響距離與校區旗標 2 特徵），共 47 特徵。四段 62 天 walk-forward 平均全面贏過 v1（全天 PR-AUC 0.7745→0.7781、尖峰 R@P70 0.5008→0.5145、大安 R@P70 0.4884→0.4971、突然借光 0.4436→0.4515、Brier 0.0805→0.0797）。上線模型 `2026-12-05`（745 棵樹，5.0 MB，驗證 PR-AUC 0.769／R@P70 0.699，門檻 0.435）已於 `2026-12-06 09:59` 開始線上推論
+- **phase 7 滿站預測與網頁升級已完成**（2026-12-06，分支 `phase-7-dock-and-ui`）：新增滿站目標（30 分鐘後可還空位 `<= 1`）、9 個滿站鏡像特徵（`src/youbike/dock_features.py`，合基礎 47 欄共 56 特徵）、滿站計數表（`profiles/daily_full.parquet`）、正式模型 `models/lgbm_dock_le1.txt` + `models/model_card_dock.json`（739 棵樹、5.0 MB，驗證 PR-AUC 0.630 vs 維持現狀 0.421、R@P70 0.378 vs 0.000、門檻 0.532；12/06 未見資料前瞻 PR-AUC 0.700、紅燈精確率 77.2%、綠燈可還率 99.0%）。滿站紀錄獨立存 `predictions_dock/`（納入 `compact.py` 與 `backup_month.py`），`latest.json` 同時供新版互動網頁使用（借還雙模式、風險快篩、兩區對比、Top-5 晶片、站點詳情抽屜、附近 400m 推薦替代站、收藏與深淺色切換）
+- **改特徵 = 要重訓上線模型**：predict.py 會比對 `model_card.json`（與 `model_card_dock.json`）的特徵清單，不一致就停止預測。改了 `features.py` 或 `dock_features.py` 一定要重跑對應的 `train_production.py` 並一起 commit
 - **特徵不能偷看未來**：新增特徵後一定要跑 `python -m pytest tests/`（「刪掉未來重算、特徵必須不變」，以及「線上 = 離線」）。用整段歷史算的特徵一律「只用 t 那天以前的日子」；天氣用 `fetched_at` 對齊（觀測要 10~25 分鐘後才拿得到）
 - 天氣雨量 `precip_mm` 是**日累積值**，建模一律用 `youbike.weather.rain_increment()` 換算後的 `rain_mm`
 - 資料從 2026-09-30 開始累積，10/22~10/26 收集中斷，切時間要注意這段空窗
@@ -46,7 +47,8 @@
 - [x] **上線後的第一週**（11/22~12/05 已驗證）：模型預測連續 14 天 100.0%、僅 11/29 一次 44 分鐘空洞（Issue #14 已自動關閉）、11 月備份與瘦身正常、網頁 `latest.json` 即時更新
 - [x] **phase 5** 追蹤真實準確率與失敗案例（5-1 ~ 5-5 已完成，見 `notebooks/04_online_review.ipynb`）
 - [x] **下一輪特徵（phase 6 v2 已完成）**：空間外溢（`neighbor`）、借出速率／歸零時間（`dynamics`）、新站冷啟動平滑（`coldstart`）、臺大課表節次（`ntu_bell`）四組均已驗證通過並重訓上線模型 `2026-12-05`
-- [ ] **v2 上線後追蹤對決（跑 1~2 週後）**：用 `python scripts/eval_online.py --model-version 2026-11-21` 與 `--model-version 2026-12-05` 對比真實世界 v1 vs v2 表現
-- [ ] **每月重訓上線模型**（下一次約 2027-01-05）：`python scripts/train_production.py`，開 PR
+- [x] **滿站「還不了車」預測 ＋ 網頁互動升級（phase 7 已完成）**：補齊 30 分鐘後滿站模型與雙模式互動網頁
+- [ ] **v2 與滿站模型上線後追蹤（跑 1~2 週後）**：用 `python scripts/eval_online.py --model-version 2026-11-21` 與 `--model-version 2026-12-05` 對比真實世界 v1 vs v2 平日表現，並評估 `predictions_dock/` 線上準確率
+- [ ] **每月重訓上線模型**（下一次約 2027-01-05）：`python scripts/train_production.py` 與 `python scripts/train_production.py --target docks`，開 PR
 - [ ] 資料滿 3 個月（雨天變多，目前全期日雨量 ≥ 1mm 僅 9 天）後重跑 `scripts/ablation.py`，決定全市總數、天氣兩組特徵的去留
 - [ ] **2027 年底前**把 2028 年放假日加進 `src/youbike/calendar_tw.py`（2026、2027 已加；超出範圍會直接報錯、預測停擺）

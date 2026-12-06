@@ -2,7 +2,7 @@
 
 > 預測某個 YouBike 站點 30 分鐘後會不會「借不到車」或「還不了車」。
 
-🔗 **網頁：[大安借車預報](https://bryant0909.github.io/youbike-forecast/)** —— 大安區與臺大校區每一站 30 分鐘後借不到車的機率，每 5 分鐘更新
+🔗 **網頁：[大安借還預報](https://bryant0909.github.io/youbike-forecast/)** —— 大安區與臺大校區每一站 30 分鐘後借不到車／滿站還不了車的機率，每 5 分鐘更新
 
 ## 目標
 
@@ -36,10 +36,10 @@ scripts/       資料收集（YouBike／天氣）、壓縮、覆蓋率檢查、�
                v2 四段特徵評測（eval_v2_experiment.py）
 src/youbike/   資料載入（data.py、weather.py）、標籤與切分（dataset.py）、
                評估指標（evaluate.py）、baseline（baselines.py）、
-               特徵（features.py、neighbors.py、calendar_tw.py、citywide.py）、模型（model.py）、
+               特徵（features.py、neighbors.py、dock_features.py、calendar_tw.py、citywide.py）、模型（model.py）、
                上線用的特徵與計數表（online.py、daily_low.py）、
                上線對答案與評估（predictions.py、online_eval.py）
-models/        上線用的模型和它的身分證（model_card.json）
+models/        上線用的借車／滿站模型與身分證（model_card.json、model_card_dock.json）
 site/          網頁（GitHub Pages）
 tests/         特徵「不偷看未來」、線上 = 離線等檢查（python -m pytest tests/）
 pyproject.toml  讓 import youbike 能用（pip install -e .）
@@ -67,7 +67,7 @@ AI_LOG.md      AI 協作紀錄
 
 ## 狀態
 
-✅ **階段 0 ~ 5 全部完成**，系統持續每 5 分鐘自動收集資料與更新預測（資料自 2026-09-30 累積至今）
+✅ **階段 0 ~ 7 全部完成**，系統持續每 5 分鐘自動收集資料與更新借車／滿站雙預測（資料自 2026-09-30 累積至今）
 
 **phase 0：資料收集** ✅
 - [x] 0-1 確認 data.taipei YouBike 2.0 即時 API 可用（1808 站）
@@ -155,7 +155,18 @@ cron-job.org 每 5 分鐘 → collect.yml：收集 → predict.py → 推回 dat
 | v1（35 特徵） | 0.7745 | 0.7020 | 0.5008 | 0.4884 | 0.4436 | 0.0805 |
 | **v2（47 特徵）** | **0.7781** | **0.7086** | **0.5145** | **0.4971** | **0.4515** | **0.0797** |
 
-**每月重新訓練模型**：`python scripts/train_production.py`，確認 `models/model_card.json` 的驗證分數合理後開 PR 合併；
+**phase 7：滿站「還不了車」預測 ＋ 網頁美化與互動窗格升級** ✅
+- [x] 7-1 滿站目標與專屬特徵（`src/youbike/dataset.py`、`src/youbike/dock_features.py`、`src/youbike/daily_low.py`）：重用借車模型 47 個基礎特徵，另加 9 個嚴格因果空位／滿站鏡像特徵（共 56 特徵：`docks_diff15`、`min_since_full`、`est_min_to_full`、`est_docks_30m_linear`、`nbr_full_frac`、`nbr_nearest_docks`、`full_rate_all`、`full_rate_slot`、`full_rate_slot_smooth`），並新增滿站每日計數表 `profiles/daily_full.parquet`
+- [x] 7-2 滿站正式模型訓練（`scripts/train_production.py --target docks`）：輸出 `models/lgbm_dock_le1.txt`（739 棵樹、5.0 MB）與 `models/model_card_dock.json`（版本 `2026-12-05`），驗證集 PR-AUC **0.630**（維持現狀 0.421，領先 +0.209）、recall@P70 **0.378**（維持現狀 0.000）、門檻 0.532；以未見的 `2026-12-06`（00:04~16:19，5.36 萬筆）前瞻實測 PR-AUC 達 **0.700**（維持現狀 0.520）、紅燈精確率 **77.2%**、綠燈可還率 **99.0%**
+- [x] 7-3 雙模型線上管線整合（`scripts/predict.py`、`scripts/compact.py`、`scripts/backup_month.py`）：維持舊 `predictions/` 7 欄結構零變動，滿站預測紀錄獨立存 `predictions_dock/` 並納入每日壓縮與每月備份；`predictions/latest.json` 同時輸出借車與滿站預測；真實資料驗證 56 欄特徵線上＝離線零誤差
+- [x] 7-4 網頁全面美化與互動升級（`site/`，純靜態 HTML/CSS/JS）：新增「我要借車／我要還車」雙模式切換、手動深淺色主題、可點選三色風險快篩、兩區即時對比與高風險前 5 站快顯晶片、站點詳情抽屜（雙色車位條、30 分鐘變化、借還雙風險、附近 400m 推薦替代站、Google Maps 導航、常用站 `⭐` 收藏）
+
+| 滿站模型（30 分鐘後可還空位 <= 1） | 驗證期（12/02~12/05）PR-AUC | 驗證期 recall@P70 | 12/06 未見資料前瞻 PR-AUC | 12/06 紅燈精確率 |
+|---|---:|---:|---:|---:|
+| ① 維持現狀（`-docks_available`） | 0.421 | 0.000 | 0.520 | — |
+| **② LightGBM（56 特徵）** | **0.630** | **0.378** | **0.700** | **77.2%** |
+
+**每月重新訓練模型**：`python scripts/train_production.py`（借車）與 `python scripts/train_production.py --target docks`（滿站），確認 `models/model_card.json` 與 `models/model_card_dock.json` 的驗證分數合理後開 PR 合併；
 合併後下一次收集就會用新模型。程式改了特徵卻沒重訓的話，預測會直接停下來（不會用錯的特徵亂猜）。
 
 資料收集中：[`data` 分支](https://github.com/Bryant0909/youbike-forecast/tree/data)
