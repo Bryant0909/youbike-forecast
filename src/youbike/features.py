@@ -15,11 +15,15 @@ phase 3：特徵（模型的「輸入」）。
 特徵分成幾組（FEATURE_GROUPS），每組對應 phase 3 的一個步驟，
 之後看「哪一組有用」（3-9）時可以整組拿掉比較：
 
-    station   3-2  這一站自己：現在幾台、最近一小時怎麼變、昨天同一時間幾台
-    calendar  3-3  時間：幾點、星期幾、是不是放假
-    profile   3-4  站的類型：哪一區、在哪裡、平常有多容易空
-    citywide  3-5  全台北現在總共有多少車可借
-    weather   3-6  最近有沒有下雨、氣溫
+    station    3-2  這一站自己：現在幾台、最近一小時怎麼變、昨天同一時間幾台
+    calendar   3-3  時間：幾點、星期幾、是不是放假
+    profile    3-4  站的類型：哪一區、在哪裡、平常有多容易空
+    citywide   3-5  全台北現在總共有多少車可借
+    weather    3-6  最近有沒有下雨、氣溫
+    neighbor   6-2  空間外溢：半徑 400m 內鄰近站的填滿率、空站比例、近 15 分鐘變化與最近鄰車數
+    dynamics   6-3  借出動態：近 15 分鐘借出速率、預估歸零時間、線性外推與加速度
+    coldstart  6-3  新站平滑：以嚴格早於當天的同區同時段先驗做貝氏平滑的歷史空站率
+    ntu_bell   6-4  臺大課表節次：距離下一次下課鐘響幾分鐘、未來 30 分鐘內校區是否打下課鐘
 
 用法：
 
@@ -35,6 +39,7 @@ import pandas as pd
 from youbike.calendar_tw import CALENDAR_FEATURES, calendar_features
 from youbike.citywide import CITYWIDE_FEATURES, citywide_features
 from youbike.dataset import HORIZON_MIN, TOLERANCE_MIN
+from youbike.neighbors import NEIGHBOR_FEATURES, neighbor_features
 from youbike.weather import WEATHER_FEATURES, weather_features
 
 # 「快沒車」的定義：跟預測目標一樣是 <= 1（docs/DECISIONS.md 2026-11-03）。
@@ -46,6 +51,33 @@ LAG_MINUTES = (5, 15, 30, 60)
 
 # 「距離上次快沒車多久」最多記到一天；更久的都當成一天（再久也沒差別）。
 MAX_SINCE_LOW_MIN = 24 * 60
+
+# 6-3：預估歸零時間上限（分鐘）與新站冷啟動平滑的先驗偽樣本數（約 5 天 × 每小時 12 筆）
+MAX_EST_MIN_TO_LOW = 240.0
+COLDSTART_PRIOR_N = 60.0
+
+DYNAMICS_FEATURES = [
+    "drain_rate_15m",        # 最近 15 分鐘每分鐘淨流失台數（正值 = 正在被借走）
+    "est_min_to_low",        # 照最近 15 分鐘速率，預估幾分鐘內降到 <= 1 台（上限 240）
+    "est_bikes_30m_linear",  # 線性外推 30 分鐘後的車數（bikes + 2 * diff15）
+    "accel_5_15",            # 流失加速度：(diff5/5) - (diff15/15)，負值 = 剛開始加速被借走
+]
+
+COLDSTART_FEATURES = [
+    "low_rate_slot_smooth",  # 貝氏平滑後的站×時段歷史空站率（新站前幾天往同區同時段先驗拉回）
+]
+
+# 6-4：臺大標準節次下課時間（台北時間，分鐘數：09:00, 10:00, 11:10, ..., 21:05）
+NTU_BELL_MINUTES = np.array([
+    9 * 60, 10 * 60, 11 * 60 + 10, 12 * 60 + 10, 13 * 60 + 10,
+    14 * 60 + 10, 15 * 60 + 10, 16 * 60 + 20, 17 * 60 + 20,
+    18 * 60 + 20, 19 * 60 + 15, 20 * 60 + 10, 21 * 60 + 5,
+], dtype=np.int16)
+
+NTU_BELL_FEATURES = [
+    "min_to_next_bell",      # 距離下一次臺大下課鐘響還有幾分鐘（非上課日／晚間給 999）
+    "bell_in_30m_campus",    # 未來 30 分鐘內臺大校區是否會打下課鐘
+]
 
 FEATURE_GROUPS = {
     "station": (
@@ -59,6 +91,10 @@ FEATURE_GROUPS = {
     "profile": ["is_campus", "lat", "lon", "low_rate_all", "low_rate_slot", "slot_days"],
     "citywide": CITYWIDE_FEATURES,
     "weather": WEATHER_FEATURES,
+    "neighbor": NEIGHBOR_FEATURES,
+    "dynamics": DYNAMICS_FEATURES,
+    "coldstart": COLDSTART_FEATURES,
+    "ntu_bell": NTU_BELL_FEATURES,
 }
 
 
@@ -151,7 +187,49 @@ def station_features(history):
     for name, days in (("bikes_1d_at_target", 1), ("bikes_7d_at_target", 7)):
         out[name] = _value_at(h, h["station_id"], target - pd.Timedelta(days=days)).astype("float32")
 
+    # 6-3：借出速率、預估歸零時間與流失加速度（全由 t 與 t-5/15 分鐘算出，零偷看未來）
+    diff5 = out["diff5"].to_numpy(dtype=np.float64)
+    diff15 = out["diff15"].to_numpy(dtype=np.float64)
+    bikes_f = bikes.to_numpy(dtype=np.float64)
+    drain_15 = -diff15 / 15.0  # 正值 = 每分鐘淨被借走幾台
+
+    est_min = np.full(len(out), np.nan, dtype=np.float64)
+    valid_d15 = np.isfinite(diff15)
+    # 正在流失（drain_15 > 0）：(目前車數 - 1) / 每分鐘流失速度；沒在流失：給上限 240 分鐘
+    draining = valid_d15 & (drain_15 > 0)
+    est_min[valid_d15 & (~draining)] = MAX_EST_MIN_TO_LOW
+    est_min[draining] = np.clip((bikes_f[draining] - LOW_BIKES) / drain_15[draining],
+                                0.0, MAX_EST_MIN_TO_LOW)
+    # 現在已經 <= 1 台，不管 diff15 是什麼都算 0 分鐘
+    est_min[bikes_f <= LOW_BIKES] = 0.0
+
+    out["drain_rate_15m"] = drain_15.astype("float32")
+    out["est_min_to_low"] = est_min.astype("float32")
+    out["est_bikes_30m_linear"] = (bikes_f + 2.0 * diff15).astype("float32")
+    out["accel_5_15"] = ((diff5 / 5.0) - (diff15 / 15.0)).astype("float32")
+
     return out
+
+
+def _past_days_counts(daily, lookup, by):
+    """回傳「嚴格早於 t 那天」的累積 (cum_low, cum_n, cum_days)，供貝氏平滑使用。"""
+    d = daily.sort_values(by + ["day"]).copy()
+    g = d.groupby(by, sort=False)
+    d["cum_low"] = g["low"].cumsum()
+    d["cum_n"] = g["n"].cumsum()
+    d["cum_days"] = g.cumcount() + 1
+
+    left = lookup[by + ["day"]].copy()
+    left["_pos"] = np.arange(len(left))
+    merged = pd.merge_asof(
+        left.sort_values("day"), d[by + ["day", "cum_low", "cum_n", "cum_days"]].sort_values("day"),
+        on="day", by=by, direction="backward", allow_exact_matches=False,
+    ).sort_values("_pos")
+    return (
+        merged["cum_low"].to_numpy(dtype=np.float64),
+        merged["cum_n"].to_numpy(dtype=np.float64),
+        merged["cum_days"].fillna(0).to_numpy(dtype="int16"),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -252,11 +330,38 @@ def profile_features(samples, stations, daily):
     out["low_rate_slot"], out["slot_days"] = _past_days_rate(
         daily_slot, lookup, ["station_id", "offday", "hour"])
 
-    st = stations.set_index("station_id")
+    st = stations.drop_duplicates(subset=["station_id"], keep="first").set_index("station_id")
     sid = samples["station_id"]
-    out["is_campus"] = sid.map(st["district"]).eq("臺大公館校區").to_numpy()
+    is_campus_arr = sid.map(st["district"]).eq("臺大公館校區").to_numpy()
+    out["is_campus"] = is_campus_arr
     out["lat"] = sid.map(st["lat"]).astype("float32").to_numpy()
     out["lon"] = sid.map(st["lon"]).astype("float32").to_numpy()
+
+    # 6-3：新站冷啟動貝氏平滑（只用嚴格早於 t 那天的同區×同時段先驗，零偷看未來）
+    st_campus_map = st["district"].eq("臺大公館校區")
+    daily_with_campus = daily.assign(
+        is_campus=daily["station_id"].map(st_campus_map).eq(True)
+    )
+    daily_dist_slot = (
+        daily_with_campus.groupby(["is_campus", "offday", "hour", "day"], observed=True)[["low", "n"]]
+        .sum().reset_index()
+    )
+    lookup_dist = lookup.assign(is_campus=is_campus_arr)
+    prior_rate, _ = _past_days_rate(daily_dist_slot, lookup_dist, ["is_campus", "offday", "hour"])
+    st_low, st_n, _ = _past_days_counts(daily_slot, lookup, ["station_id", "offday", "hour"])
+
+    # 若該站還沒累積過歷史（st_n 為 NaN）-> 直接退回同區同時段先驗；
+    # 若已累積少量天數 -> 加權平滑，避免新站前幾天因單日樣本過少而劇烈震盪
+    prior_f = prior_rate.astype(np.float64)
+    st_low_0 = np.where(np.isfinite(st_low), st_low, 0.0)
+    st_n_0 = np.where(np.isfinite(st_n), st_n, 0.0)
+    has_prior = np.isfinite(prior_f)
+    smooth = np.where(
+        has_prior,
+        (st_low_0 + COLDSTART_PRIOR_N * prior_f) / (st_n_0 + COLDSTART_PRIOR_N),
+        out["low_rate_slot"].to_numpy(dtype=np.float64),
+    )
+    out["low_rate_slot_smooth"] = smooth.astype("float32")
     return out
 
 
@@ -289,7 +394,8 @@ def build_features(samples, history, stations=None, citywide=None, weather=None,
         weather = load_weather(end=last_day, station_ids=DAAN_STATIONS)
 
     st = station_features(history)
-    keep = [c for c in FEATURE_GROUPS["station"] if c not in samples.columns]
+    st_cols = FEATURE_GROUPS["station"] + FEATURE_GROUPS["dynamics"]
+    keep = [c for c in st_cols if c not in samples.columns]
     out = samples.merge(st[["station_id", "src_time"] + keep],
                         on=["station_id", "src_time"], how="left", validate="one_to_one")
     if len(out) != len(samples):
@@ -300,10 +406,11 @@ def build_features(samples, history, stations=None, citywide=None, weather=None,
     cal = calendar_features(target_time)
     out[CALENDAR_FEATURES] = cal[CALENDAR_FEATURES]
 
-    # 3-4：站的類型
+    # 3-4 & 6-3：站的類型（含冷啟動貝氏平滑）
     daily = daily_low_counts(history) if daily_low is None else daily_low
     prof = profile_features(out, stations, daily)
-    out[FEATURE_GROUPS["profile"]] = prof[FEATURE_GROUPS["profile"]]
+    prof_cols = FEATURE_GROUPS["profile"] + FEATURE_GROUPS["coldstart"]
+    out[prof_cols] = prof[prof_cols]
 
     # 3-5：全台北的狀態（同一個時刻）
     city = citywide_features(out["src_time"], citywide)
@@ -312,4 +419,21 @@ def build_features(samples, history, stations=None, citywide=None, weather=None,
     # 3-6：天氣（t 那一刻已經拿到的最新觀測）
     wf = weather_features(out["src_time"], weather)
     out[WEATHER_FEATURES] = wf[WEATHER_FEATURES]
+
+    # 6-2：空間外溢（同一時刻 t 半徑 400m 內鄰近站的車況與近 15 分鐘變化）
+    nf = neighbor_features(out, st, stations)
+    out[NEIGHBOR_FEATURES] = nf[NEIGHBOR_FEATURES]
+
+    # 6-4：臺大下課節次特徵（只由現在時刻 t 的台北時間、是否放假、是否校區決定）
+    from youbike.calendar_tw import is_offday
+    now_local = out["src_time"].dt.tz_convert("Asia/Taipei")
+    now_day = now_local.dt.normalize().dt.tz_localize(None)
+    now_offday = now_day.map({d: is_offday(d) for d in now_day.unique()}).to_numpy(dtype=bool)
+    now_tod = (now_local.dt.hour * 60 + now_local.dt.minute).to_numpy(dtype=np.int16)
+    idx_bell = np.searchsorted(NTU_BELL_MINUTES, now_tod, side="left")
+    has_next = (~now_offday) & (idx_bell < len(NTU_BELL_MINUTES))
+    min_next = np.full(len(out), 999.0, dtype=np.float32)
+    min_next[has_next] = (NTU_BELL_MINUTES[idx_bell[has_next]] - now_tod[has_next]).astype(np.float32)
+    out["min_to_next_bell"] = min_next
+    out["bell_in_30m_campus"] = (out["is_campus"].to_numpy(dtype=bool) & (min_next <= HORIZON_MIN))
     return out

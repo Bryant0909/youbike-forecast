@@ -1,6 +1,6 @@
 {
-  "version": "2026-11-21",
-  "created_at": "2026-11-21T20:43:02Z",
+  "version": "2026-12-05",
+  "created_at": "2026-12-05T20:45:24Z",
   "target": "30 分鐘後可借車輛 <= 1",
   "threshold": 1,
   "horizon_min": 30,
@@ -10,13 +10,13 @@
   ],
   "data": {
     "start": "2026-09-30",
-    "end": "2026-11-21",
-    "n_samples": 3574466,
-    "n_stations": 279,
-    "base_rate": 0.21528026843729944
+    "end": "2026-12-05",
+    "n_samples": 4687241,
+    "n_stations": 280,
+    "base_rate": 0.20915203634718163
   },
   "model_file": "lgbm_le1.txt",
-  "n_trees": 412,
+  "n_trees": 745,
   "params": {
     "objective": "binary",
     "learning_rate": 0.05,
@@ -63,20 +63,32 @@
     "city_bikes_diff60",
     "rain_30m",
     "rain_60m",
-    "temp_c"
+    "temp_c",
+    "nbr_fill_ratio",
+    "nbr_low_frac",
+    "nbr_bikes_mean",
+    "nbr_diff15_mean",
+    "nbr_nearest_bikes",
+    "drain_rate_15m",
+    "est_min_to_low",
+    "est_bikes_30m_linear",
+    "accel_5_15",
+    "low_rate_slot_smooth",
+    "min_to_next_bell",
+    "bell_in_30m_campus"
   ],
   "valid": {
     "days": [
-      "2026-11-18",
-      "2026-11-21"
+      "2026-12-02",
+      "2026-12-05"
     ],
-    "base_rate": 0.1815510942031715,
-    "pr_auc": 0.7491575222626347,
-    "recall_p70": 0.6590076071922545
+    "base_rate": 0.21319680670792174,
+    "pr_auc": 0.769096205102203,
+    "recall_p70": 0.6988769337199546
   },
   "alert": {
     "precision_target": 0.7,
-    "score_threshold": 0.4557627544337699
+    "score_threshold": 0.4348523792945617
   },
   "lightgbm_version": "4.7.0"
 }
